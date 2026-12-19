@@ -18,7 +18,7 @@ from psycopg_pool import PoolTimeout
 
 from . import bolna, tools
 from .auth import CaregiverId
-from .calls import CallRefused, call_now, cancel_callbacks, pending_callbacks
+from .calls import CallRefused, call_now, cancel_callbacks
 from .config import get_settings
 from .db import Db, get_pool
 from .reminders import (
@@ -283,8 +283,9 @@ def set_medicine_status(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Medicine schedule not found.")
     if not body.is_active:
         for reminder in conn.execute(
-            "select id from public.reminders where schedule_id = %s and outcome = 'snoozed'",
-            (schedule_id,),
+            """select id from public.reminders where schedule_id = %s and id in
+                 (select reminder_id from public.reminder_calls where scheduled_for > %s)""",
+            (schedule_id, now_utc()),
         ).fetchall():
             cancel_or_fail(conn, reminder["id"])
     return row
@@ -365,13 +366,13 @@ def cancel_or_fail(conn: Connection[DictRow], reminder_id: UUID) -> None:
     except bolna.BolnaError as error:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            f"Not saved: the callback already arranged could not be cancelled. {error}",
+            f"Not saved: a call already arranged could not be cancelled. {error}",
         ) from error
 
 
 def call_about(conn: Connection[DictRow], recipient: DictRow, reminder_id: UUID) -> dict[str, UUID]:
     reminder = own_reminder(conn, recipient, reminder_id)
-    if pending_callbacks(conn, reminder_id, now_utc()):
+    if reminder["outcome"] == "snoozed" and reminder["callback_at"] > now_utc():
         raise HTTPException(
             status.HTTP_409_CONFLICT, "They asked for a callback, already arranged."
         )

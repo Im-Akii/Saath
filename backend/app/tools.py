@@ -23,6 +23,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from . import bolna
 from .calls import (
     FINISHED,
+    UNANSWERED,
     CallRefused,
     appointment_variables,
     cancel_callbacks,
@@ -31,6 +32,7 @@ from .calls import (
     person_variables,
     place_reminder_call,
     reminder_variables,
+    retry_unanswered_call,
 )
 from .config import get_settings
 from .db import AgentDb, act_as_caregiver
@@ -230,7 +232,8 @@ def record_reminder_response(body: ResponseIn, conn: AgentDb) -> Result:
         set_outcome(conn, body.reminder_id, body.outcome, "older_adult", now)
     # A repeated request tries again to cancel, unless something newer has been recorded since.
     is_current = is_new or reminder["outcome"] == body.outcome
-    if is_current and body.outcome in ("reported_taken", "acknowledged", "stopped"):
+    # Calling again after "uncertain" could lead to a second dose.
+    if is_current and body.outcome != "reported_not_taken":
         try:
             cancel_callbacks(conn, body.reminder_id, now)
         except bolna.BolnaError as error:
@@ -313,14 +316,26 @@ def inbound_context(contact_number: str, conn: AgentDb) -> dict[str, str]:
 
 @router.post("/webhooks/bolna")
 def bolna_webhook(execution: dict[str, Any], conn: AgentDb) -> Result:
-    """Keep the status of a call. It never changes an outcome: no answer is not a missed dose."""
+    """Keep the status of a call, and try again if nobody answered.
+
+    It never changes an outcome: no answer is not a missed dose.
+    """
     try:
         execution_id = UUID(str(execution.get("id") or execution.get("execution_id")))
     except ValueError:
         return {"ok": True}  # not about a call, for example Bolna's test payload
-    conn.execute(
+    call_status = str(execution.get("status", "unknown"))[:50]
+    # Finished calls are left alone, so a repeated webhook cannot start a second retry.
+    call = conn.execute(
         """update public.reminder_calls set status = %s
-           where execution_id = %s and status <> all(%s)""",
-        (str(execution.get("status", "unknown"))[:50], execution_id, list(FINISHED)),
-    )
+           where execution_id = %s and status <> all(%s) returning reminder_id""",
+        (call_status, execution_id, list(FINISHED)),
+    ).fetchone()
+    if call and call_status in UNANSWERED:
+        found = open_reminder(conn, call["reminder_id"])
+        if found:
+            try:
+                retry_unanswered_call(conn, *found, now_utc())
+            except (bolna.BolnaError, CallRefused) as reason:
+                logger.warning("No further try for call %s: %s", execution_id, reason)
     return {"ok": True}

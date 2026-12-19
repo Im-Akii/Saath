@@ -25,13 +25,13 @@ temporary Postgres. Still to do: turn off public sign-up in Supabase.
 - One account can look after several older adults. Each has their own medicines, appointments and reminders.
 - The People page shows, for each person, what is not confirmed or reported not taken today, and what is next.
 
-## Milestone 2, step 2: Bolna voice agent (connected, no conversation tested yet)
+## Milestone 2, step 2: Bolna voice agent (connected, first conversations done)
 
 - Calls send the variables in the agent's prompt. The caregiver starts each call with **Call now**.
 - The agent's five tools, incoming-call details and the call-status webhook, under `/tools` and `/webhooks`.
 - The website shows answers given by phone, callbacks, call status and requests for help.
-- The migration is on the hosted project. Real calls ring the phone and their status comes back, but none
-  has been answered yet, so the tools have only been tested against a stand-in for Bolna.
+- The migration is on the hosted project. In real calls the agent has read the greeting and arranged a
+  callback, which was dialled on time. The other four tools have only been tested against a stand-in.
 - Setup, and what is still missing: [docs/bolna-setup.md](docs/bolna-setup.md).
 
 ## Decisions
@@ -44,6 +44,8 @@ temporary Postgres. Still to do: turn off public sign-up in Supabase.
 - **`uncertain` medicines are not offered again** to an incoming caller, which could lead to a second dose.
 - **`stopped` applies to one reminder on one day,** not to the medicine. The caregiver decides the rest.
 - **Call status never changes an outcome:** no answer leaves it as it was.
+- **Unanswered calls are tried twice more, 5 minutes apart** (busy, no answer or failed). After three
+  unanswered calls within 30 minutes Saath stops, so it cannot keep ringing someone.
 - **Transcripts and recordings are not stored** by Saath.
 - **The person is part of every address**, in the website and the API (`/api/recipients/{id}/...`). The
   backend checks that the person belongs to the signed-in caregiver, and answers 404 if not.
@@ -80,5 +82,5 @@ temporary Postgres. Still to do: turn off public sign-up in Supabase.
 ## Next milestone
 
 1. One Bolna test call to the caregiver's own phone, with the result saved as an outcome.
-2. Automatic calls at reminder times, with limited retries.
+2. Automatic calls at reminder times.
 3. A message to the caregiver when help is requested.

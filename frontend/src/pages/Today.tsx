@@ -45,16 +45,25 @@ const CALL_STATUS: Record<string, string> = {
   canceled: "cancelled",
 };
 
-const isComing = (callbackAt: string | null): callbackAt is string =>
-  callbackAt !== null && new Date(callbackAt) > new Date();
+const isComing = (at: string | null): at is string => at !== null && new Date(at) > new Date();
+
+const UNANSWERED = ["busy", "no-answer", "failed"];
 
 function CallNote({ item, zone }: { item: CallState; zone: string }) {
   if (isComing(item.callback_at)) {
     return <p className="muted small">Callback at {timeIn(item.callback_at, zone)}</p>;
   }
   if (!item.last_call_at || !item.last_call_status) return null;
+  if (isComing(item.last_call_at) && !["stopped", "canceled"].includes(item.last_call_status)) {
+    return (
+      <p className="muted small">
+        Not answered. Trying again at {timeIn(item.last_call_at, zone)}
+      </p>
+    );
+  }
   return (
     <p className="muted small">
+      {UNANSWERED.includes(item.last_call_status) && "Could not reach them. "}
       Last call, {timeIn(item.last_call_at, zone)}:{" "}
       {CALL_STATUS[item.last_call_status] ?? "did not go through"}
     </p>
@@ -284,7 +293,7 @@ export function Today({ recipient }: { recipient: Recipient }) {
       )}
       <p className="note">
         {callsEnabled
-          ? `Saath does not phone by itself yet. ${recipient.name} gets a call only when you choose “Call now” or they asked for a callback.`
+          ? `Saath does not phone by itself yet. ${recipient.name} gets a call only when you choose “Call now” or they asked for a callback. If nobody answers, Saath tries up to twice more, 5 minutes apart.`
           : `Reminder calls are not switched on yet. Saath is not phoning ${recipient.name}.`}
       </p>
 

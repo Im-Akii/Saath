@@ -2,8 +2,8 @@
 
 Do this on the agent **Saath - Live**. Leave "Saath - Care Reminder Test" alone.
 
-Placing calls and the status webhook work with the real Bolna service. The five tools have only been tested
-against a stand-in, because no call has been answered yet. Points marked **check** are not settled by Bolna's documentation, so confirm them on the first call.
+Placing calls, `schedule_callback` and the status webhook work with the real Bolna service. The other four
+tools have only been tested against a stand-in. Points marked **check** are not settled by Bolna's documentation, so confirm them on the first call.
 
 ## 1. Update the database
 
@@ -191,6 +191,7 @@ does not message the caregiver yet, so "has been notified" would be untrue:
 3. Say you have taken it. The page should show "Reported taken" within a minute.
 4. Call again for another medicine and ask for a callback in 5 minutes. **Check** that it arrives on time:
    Bolna documents a 2-minute minimum and 10-minute rounding for batches, and nothing for single calls.
+   A 5-minute callback was dialled on time.
 
 ## What Saath sends with a call
 
@@ -204,6 +205,6 @@ sent with it. The prompt does not use it, and `{{execution_id}}` is Bolna's own 
 
 ## Not built yet
 
-- Calls that start by themselves at reminder times, and retries after no answer.
+- Calls that start by themselves at reminder times.
 - WhatsApp or any other message to the caregiver.
 - A help request on an incoming call when the person has no open reminder: the tool needs a `reminder_id`.

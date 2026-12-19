@@ -35,6 +35,11 @@ FINISHED = (
 )
 REPEAT_GUARD = timedelta(minutes=2)
 
+# An unanswered call is tried again, until this many calls went unanswered within the window.
+UNANSWERED = ("busy", "no-answer", "failed")
+MAX_UNANSWERED, UNANSWERED_WINDOW = 3, timedelta(minutes=30)
+RETRY_AFTER = timedelta(minutes=5)
+
 
 class CallRefused(Exception):
     """Saath will not place this call. The message explains why."""
@@ -144,10 +149,29 @@ def call_now(
     ).fetchone()
     if recent:
         raise CallRefused("A call for this reminder was requested a moment ago.")
+    cancel_callbacks(conn, reminder["reminder_id"], now)  # this call replaces a waiting retry
     return place_reminder_call(conn, recipient, reminder, now)
 
 
+def retry_unanswered_call(
+    conn: Connection[DictRow], recipient: DictRow, reminder: DictRow, now: datetime
+) -> None:
+    """Arrange another try. Raises CallRefused or bolna.BolnaError if there will not be one."""
+    unanswered = conn.execute(
+        """select count(*) as n from public.reminder_calls
+           where reminder_id = %s and status = any(%s) and scheduled_for > %s""",
+        (reminder["reminder_id"], list(UNANSWERED), now - UNANSWERED_WINDOW),
+    ).fetchone()
+    assert unanswered is not None
+    if unanswered["n"] >= MAX_UNANSWERED:
+        raise CallRefused("Several calls in a row were not answered.")
+    if pending_callbacks(conn, reminder["reminder_id"], now):
+        raise CallRefused("Another call is already arranged.")
+    place_reminder_call(conn, recipient, reminder, now, now + RETRY_AFTER)
+
+
 def pending_callbacks(conn: Connection[DictRow], reminder_id: UUID, now: datetime) -> list[DictRow]:
+    """Calls arranged for later: callbacks they asked for, and retries."""
     return conn.execute(
         """select * from public.reminder_calls
            where reminder_id = %s and is_callback and scheduled_for > %s and status <> all(%s)""",

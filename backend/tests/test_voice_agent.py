@@ -378,17 +378,116 @@ def test_incoming_call_variables_hold_no_health_information(api, asha, reminder_
 # --- Call status ----------------------------------------------------------------------------
 
 
-def test_unanswered_call_never_changes_the_outcome(api, asha, admin_db, reminder_id):
+def test_call_status_never_changes_the_outcome(api, asha, admin_db, reminder_id):
     asha.send("POST", f"reminders/{reminder_id}/call", {})
     execution_id = admin_db.execute(
         "select execution_id::text from public.reminder_calls where reminder_id = %s",
         (reminder_id,),
     ).fetchone()[0]
     headers = {"Authorization": f"Bearer {TOOL_SECRET}"}
-    for call_status in ("ringing", "no-answer", "ringing"):  # the last one arrives late
+    for call_status in ("ringing", "completed", "ringing"):  # the last one arrives late
         body = {"id": execution_id, "status": call_status, "transcript": "not stored"}
         assert api.post("/webhooks/bolna", json=body, headers=headers).json() == {"ok": True}
-    assert medicine(asha)["last_call_status"] == "no-answer"
+    assert medicine(asha)["last_call_status"] == "completed"
     assert medicine(asha)["outcome"] == "unconfirmed"
     for body in ({}, {"id": "sample"}, {"id": str(uuid4()), "status": "completed"}):
         assert api.post("/webhooks/bolna", json=body, headers=headers).status_code == 200
+
+
+# --- Trying again ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unanswered(api, admin_db, monkeypatch):
+    """Let the latest call end at a given time, as Bolna would report it."""
+
+    def report(moment, call_status="no-answer"):
+        freeze(monkeypatch, moment)
+        execution_id = admin_db.execute(
+            "select execution_id::text from public.reminder_calls order by created_at desc limit 1"
+        ).fetchone()[0]
+        headers = {"Authorization": f"Bearer {TOOL_SECRET}"}
+        body = {"id": execution_id, "status": call_status}
+        for _ in range(2):  # Bolna may send the same status twice
+            assert api.post("/webhooks/bolna", json=body, headers=headers).status_code == 200
+
+    return report
+
+
+def minutes(count):
+    return timedelta(minutes=count)
+
+
+def test_unanswered_call_is_tried_twice_more_then_left(asha, reminder_id, phone, unanswered):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    unanswered(NOON + minutes(1), "busy")
+    assert len(phone.calls) == 2
+    assert phone.calls[1]["scheduled_at"] == "2030-03-05T12:06:00+05:30"
+    assert phone.calls[1]["user_data"]["reminder_id"] == reminder_id
+    assert datetime.fromisoformat(medicine(asha)["last_call_at"]) == NOON + minutes(6)
+
+    unanswered(NOON + minutes(7))
+    unanswered(NOON + minutes(13), "failed")
+    assert len(phone.calls) == 3
+    assert medicine(asha)["last_call_status"] == "failed"
+    assert medicine(asha)["outcome"] == "unconfirmed"
+
+
+@pytest.mark.parametrize("call_status", ["completed", "stopped", "canceled", "balance-low"])
+def test_other_endings_are_not_tried_again(asha, reminder_id, phone, unanswered, call_status):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    unanswered(NOON + minutes(1), call_status)
+    assert len(phone.calls) == 1
+
+
+def test_unanswered_callback_is_tried_again(asha, tool, reminder_id, phone, unanswered):
+    tool("schedule_callback", reminder_id=reminder_id, delay_minutes=60)
+    unanswered(NOON + minutes(61))
+    assert len(phone.calls) == 2
+    assert medicine(asha)["outcome"] == "snoozed"
+
+
+def test_an_answer_cancels_the_retry(asha, tool, reminder_id, phone, unanswered):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    unanswered(NOON + minutes(1))
+    tool("record_reminder_response", reminder_id=reminder_id, outcome="uncertain")
+    assert len(phone.stops) == 1
+
+
+def test_caregiver_outcome_and_pausing_cancel_the_retry(
+    asha, reminder_id, phone, unanswered, monkeypatch
+):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    unanswered(NOON + minutes(1))
+    schedule_id = asha.get("medicines").json()[0]["id"]
+    asha.send("PATCH", f"medicines/{schedule_id}", {"is_active": False})
+    assert len(phone.stops) == 1
+    asha.send("PATCH", f"medicines/{schedule_id}", {"is_active": True})
+    freeze(monkeypatch, NOON + minutes(2))
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    unanswered(NOON + minutes(3))
+    asha.send("PUT", f"reminders/{reminder_id}/outcome", {"outcome": "reported_taken"})
+    assert len(phone.stops) == 2
+
+
+def test_no_retry_once_answered_or_if_bolna_refuses(
+    asha, reminder_id, phone, unanswered, monkeypatch
+):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    phone.fail = True
+    unanswered(NOON + minutes(1))
+    assert medicine(asha)["last_call_status"] == "no-answer"
+    phone.fail = False
+    freeze(monkeypatch, NOON + minutes(2))
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    asha.send("PUT", f"reminders/{reminder_id}/outcome", {"outcome": "reported_taken"})
+    unanswered(NOON + minutes(3))
+    assert len(phone.calls) == 2
+
+
+def test_call_now_replaces_the_waiting_retry(asha, reminder_id, phone, unanswered, monkeypatch):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    unanswered(NOON + minutes(1))
+    freeze(monkeypatch, NOON + minutes(3))
+    assert asha.send("POST", f"reminders/{reminder_id}/call", {}).status_code == 202
+    assert (len(phone.calls), len(phone.stops)) == (3, 1)
