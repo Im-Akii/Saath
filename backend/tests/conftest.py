@@ -10,10 +10,15 @@ from uuid import UUID, uuid4
 
 # Set before the app is imported, so a developer's real .env is never used.
 SUPABASE_URL = "http://supabase.test"
+TOOL_SECRET = "test-tool-secret"
 os.environ["SUPABASE_URL"] = SUPABASE_URL
 os.environ["DATABASE_URL"] = "set-by-the-database-fixture"
 os.environ["SUPABASE_JWT_SECRET"] = ""
+os.environ["BOLNA_API_KEY"] = "test-bolna-key"
+os.environ["BOLNA_AGENT_ID"] = "test-agent"
+os.environ["BOLNA_TOOL_SECRET"] = TOOL_SECRET
 
+import httpx  # noqa: E402
 import jwt  # noqa: E402
 import pgserver  # noqa: E402
 import psycopg  # noqa: E402
@@ -21,7 +26,7 @@ import pytest  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import auth  # noqa: E402
+from app import auth, bolna, tools  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -49,6 +54,37 @@ def signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
         get_signing_key_from_jwt=lambda _: SimpleNamespace(key=SIGNING_KEY.public_key())
     )
     monkeypatch.setattr(auth, "get_jwks_client", lambda: jwks)
+
+
+class FakeBolna:
+    """Records what would have been sent to Bolna. No test can reach the network or a phone."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, Any]] = []
+        self.fail = False
+
+    def post(self, url: str, *, json: Any, headers: dict[str, str], timeout: float) -> Any:
+        assert headers == {"Authorization": "Bearer test-bolna-key"}
+        if self.fail:
+            return httpx.Response(400, json={"message": "balance is too low"})
+        self.requests.append((url.removeprefix("https://api.bolna.ai"), json))
+        return httpx.Response(200, json={"status": "queued", "execution_id": str(uuid4())})
+
+    @property
+    def calls(self) -> list[Any]:
+        return [body for path, body in self.requests if path == "/call"]
+
+    @property
+    def stops(self) -> list[str]:
+        return [path for path, _ in self.requests if path.endswith("/stop")]
+
+
+@pytest.fixture(autouse=True)
+def phone(monkeypatch: pytest.MonkeyPatch) -> FakeBolna:
+    fake = FakeBolna()
+    monkeypatch.setattr(bolna.httpx, "post", fake.post)
+    tools.failures.clear()
+    return fake
 
 
 @pytest.fixture(scope="session")

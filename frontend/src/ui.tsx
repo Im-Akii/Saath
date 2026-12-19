@@ -42,6 +42,25 @@ export function ErrorNote({ children, retry }: { children: ReactNode; retry?: ()
   );
 }
 
+/** Runs one request at a time and keeps the reason if it fails. */
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : "That did not work. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, error, run };
+}
+
 export const Loading = () => (
   <p className="muted" role="status">
     Loading…

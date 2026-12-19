@@ -1,7 +1,7 @@
 # Saath
 
 A medicine and appointment reminder companion for older adults. Caregivers manage schedules on this
-website; phone calls arrive in a later milestone. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+website, and a Bolna voice agent makes the phone calls. See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 | Folder | What it is |
 | --- | --- |
@@ -35,6 +35,7 @@ Fill in `backend/.env`:
 | `DATABASE_URL` | **Connect > Session pooler**, with `[YOUR-PASSWORD]` replaced, brackets included. Not **Direct connection**, which needs IPv6 |
 | `SUPABASE_JWT_SECRET` | Leave empty, unless an older project still signs tokens with the legacy secret |
 | `CORS_ORIGINS` | The website's address |
+| `BOLNA_...` | Leave empty to keep calls off. To switch them on, follow [docs/bolna-setup.md](docs/bolna-setup.md) |
 
 ```powershell
 .venv\Scripts\uvicorn app.main:app --reload

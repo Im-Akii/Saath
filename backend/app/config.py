@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     database_url: str
     supabase_jwt_secret: str = ""
     cors_origins: str = "http://localhost:5173"
+    bolna_api_key: str = ""
+    bolna_agent_id: str = ""
+    # Shared with Bolna so that only its agent can use /tools and /webhooks. Empty = all refused.
+    bolna_tool_secret: str = ""
 
     @property
     def issuer(self) -> str:

@@ -6,7 +6,8 @@ import { ErrorNote, Loading, Status } from "../ui";
 function Person({ item }: { item: OverviewItem }) {
   const { recipient, next_medicine, next_appointment } = item;
   const zone = recipient.timezone;
-  const nothingToCheck = !item.not_confirmed && !item.reported_not_taken && !item.uncertain;
+  const nothingToCheck = 
+    !item.not_confirmed && !item.reported_not_taken && !item.uncertain && !item.followups;
 
   return (
     <li className="card person">
@@ -14,6 +15,11 @@ function Person({ item }: { item: OverviewItem }) {
         <Link to={`/people/${recipient.id}/today`}>{recipient.name}</Link>
       </h2>
       <div className="actions">
+        {item.followups > 0 && (
+          <Status kind={item.urgent_followups > 0 ? "alert" : "unsure"}>
+            {item.urgent_followups > 0 ? "Urgent: asked for your help" : "Asked for your help"}
+          </Status>
+        )}
         {item.reported_not_taken > 0 && (
           <Status kind="alert">{item.reported_not_taken} reported not taken</Status>
         )}

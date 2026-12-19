@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from psycopg.errors import UndefinedTable
 
-from app import main
+from app import main, tools
 
 MEDICINE = {
     "medicine_name": "Sample Medicine A",
@@ -20,6 +20,7 @@ APPOINTMENT = {
 
 def freeze(monkeypatch, moment: datetime) -> None:
     monkeypatch.setattr(main, "now_utc", lambda: moment)
+    monkeypatch.setattr(tools, "now_utc", lambda: moment)
 
 
 def test_one_caregiver_looks_after_several_people(asha):

@@ -41,6 +41,29 @@ export function Profile({
         <Field label="Their phone number" hint="Include the country code, for example +91 98765 43210">
           <input name="phone" type="tel" defaultValue={recipient?.phone ?? "+91 "} required />
         </Field>
+        <Field
+          label="What they call you (optional)"
+          hint="Reminder calls say who they are from, for example “Nikhil” or “your daughter Asha”"
+        >
+          <input
+            name="caregiver_name"
+            defaultValue={recipient?.caregiver_name ?? ""}
+            maxLength={120}
+          />
+        </Field>
+        <Field
+          label="Their year of birth (optional)"
+          hint="Needed if they phone Saath. They are asked for it before hearing any health details"
+        >
+          <input
+            name="birth_year"
+            type="number"
+            inputMode="numeric"
+            min={1900}
+            max={new Date().getFullYear()}
+            defaultValue={recipient?.birth_year ?? ""}
+          />
+        </Field>
         <Field label="Language they prefer to speak">
           <select name="language" defaultValue={recipient?.language ?? "hi"}>
             {Object.entries(LANGUAGES).map(([code, name]) => (

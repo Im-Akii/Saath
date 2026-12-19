@@ -28,7 +28,7 @@ def record(caregiver, reminder_id, outcome):
 def saved(admin_db, schedule_id):
     return admin_db.execute(
         """select reminder_date::text, outcome, reported_by, outcome_recorded_at
-           from public.medicine_reminders where schedule_id = %s order by reminder_date""",
+           from public.reminders where schedule_id = %s order by reminder_date""",
         (schedule_id,),
     ).fetchall()
 
@@ -92,7 +92,6 @@ def test_database_requires_a_source_for_every_outcome(asha, admin_db, schedule):
     todays(asha)
     with pytest.raises(psycopg.errors.CheckViolation):
         admin_db.execute(
-            "update public.medicine_reminders set outcome = 'reported_taken'"
-            " where schedule_id = %s",
+            "update public.reminders set outcome = 'reported_taken' where schedule_id = %s",
             (schedule,),
         )

@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator
 from functools import lru_cache
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import Depends
 from psycopg import Connection
@@ -28,14 +29,29 @@ def get_pool() -> ConnectionPool[Connection[DictRow]]:
     )
 
 
+def act_as_caregiver(conn: Connection[DictRow], caregiver_id: UUID) -> None:
+    """Drop the privileged login role, for the rest of the transaction."""
+    claims: dict[str, Any] = {"sub": str(caregiver_id), "role": "authenticated"}
+    conn.execute("select set_config('request.jwt.claims', %s, true)", (json.dumps(claims),))
+    conn.execute("set local role authenticated")
+
+
 def caregiver_connection(caregiver_id: CaregiverId) -> Iterator[Connection[DictRow]]:
     """One transaction per request, with the privileged login role dropped first."""
-    claims: dict[str, Any] = {"sub": str(caregiver_id), "role": "authenticated"}
     with get_pool().connection() as conn:
-        conn.execute("select set_config('request.jwt.claims', %s, true)", (json.dumps(claims),))
-        conn.execute("set local role authenticated")
+        act_as_caregiver(conn, caregiver_id)
+        yield conn
+
+
+def agent_connection() -> Iterator[Connection[DictRow]]:
+    """For the voice agent, which has no caregiver token.
+
+    Starts privileged. Use it only to find whose request this is, then call act_as_caregiver.
+    """
+    with get_pool().connection() as conn:
         yield conn
 
 
 # scope="function": commit before the response is sent, so a 201 means the row is stored.
 Db = Annotated[Connection[DictRow], Depends(caregiver_connection, scope="function")]
+AgentDb = Annotated[Connection[DictRow], Depends(agent_connection, scope="function")]

@@ -6,21 +6,32 @@ from typing import Annotated, Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import Connection, Error
-from psycopg.errors import UndefinedTable
+from psycopg.errors import UndefinedColumn, UndefinedTable
 from psycopg.rows import DictRow
 from psycopg_pool import PoolTimeout
 
+from . import bolna, tools
 from .auth import CaregiverId
+from .calls import CallRefused, call_now, cancel_callbacks, pending_callbacks
 from .config import get_settings
 from .db import Db, get_pool
-from .reminders import list_reminders, record_caregiver_outcome, save_reminders
+from .reminders import (
+    get_reminder,
+    list_reminders,
+    save_appointment_reminder,
+    save_reminders,
+    set_outcome,
+)
 from .schemas import (
     AppointmentIn,
     AppointmentOut,
+    CallOut,
     MedicineIn,
     MedicineOut,
     MedicineStatusIn,
@@ -53,18 +64,37 @@ app.add_middleware(
 )
 
 
+app.include_router(tools.router)
+
+
+def for_agent(request: Request) -> bool:
+    return request.url.path.startswith("/tools/")
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError) -> Response:
+    if for_agent(request):
+        fields = ", ".join(str(issue["loc"][-1]) for issue in error.errors())
+        return JSONResponse(tools.failed(f"Nothing was saved. Check: {fields}."))
+    return await request_validation_exception_handler(request, error)
+
+
 @app.exception_handler(PoolTimeout)
-def database_unavailable(_: Request, __: PoolTimeout) -> JSONResponse:
+def database_unavailable(request: Request, __: PoolTimeout) -> JSONResponse:
+    if for_agent(request):
+        return JSONResponse(tools.failed("Nothing was saved. The database is not reachable."))
     return JSONResponse({"detail": "The database is not reachable. Try again shortly."}, 503)
 
 
 # Without a handler, a crash response has no CORS headers and the website can only say that the
 # server is unreachable.
 @app.exception_handler(Error)
-def database_error(_: Request, error: Error) -> JSONResponse:
+def database_error(request: Request, error: Error) -> JSONResponse:
     logger.error("Database error", exc_info=error)
-    if isinstance(error, UndefinedTable):
-        detail = "The database tables are missing. Run the SQL file in supabase/migrations."
+    if for_agent(request):
+        return JSONResponse(tools.failed("Nothing was saved. The database had a problem."))
+    if isinstance(error, UndefinedTable | UndefinedColumn):
+        detail = "The database tables are missing or out of date. Run supabase/migrations."
         return JSONResponse({"detail": detail}, 503)
     return JSONResponse({"detail": "Something went wrong with the database. Try again."}, 500)
 
@@ -95,7 +125,7 @@ def todays_medicines(
     save_reminders(conn, recipient, today)
     return today, [
         {**row, "status": "upcoming" if row["scheduled_at"] > now else "time_passed"}
-        for row in list_reminders(conn, recipient["id"], today)
+        for row in list_reminders(conn, recipient["id"], today, "medicine")
     ]
 
 
@@ -105,10 +135,28 @@ def upcoming_appointments(
     zone = ZoneInfo(recipient["timezone"])
     horizon = datetime.combine(today + timedelta(days=UPCOMING_DAYS), time.max, zone)
     return conn.execute(
-        """select * from public.appointments
-           where recipient_id = %s and scheduled_at > %s and scheduled_at <= %s
-           order by scheduled_at""",
+        """select a.*, coalesce(r.outcome, 'unconfirmed') as outcome, r.callback_at,
+                  c.status as last_call_status, c.scheduled_for as last_call_at
+           from public.appointments a
+           left join lateral (
+             select * from public.reminders where appointment_id = a.id
+             order by reminder_date desc limit 1
+           ) r on true
+           left join lateral (
+             select status, scheduled_for from public.reminder_calls
+             where reminder_id = r.id order by created_at desc limit 1
+           ) c on true
+           where a.recipient_id = %s and a.scheduled_at > %s and a.scheduled_at <= %s
+           order by a.scheduled_at""",
         (recipient["id"], now, horizon),
+    ).fetchall()
+
+
+def open_followups(conn: Connection[DictRow], recipient: DictRow) -> list[DictRow]:
+    return conn.execute(
+        """select * from public.followup_requests where recipient_id = %s and handled_at is null
+           order by urgency desc, created_at desc""",
+        (recipient["id"],),
     ).fetchall()
 
 
@@ -128,18 +176,37 @@ def list_recipients(conn: Db, caregiver_id: CaregiverId) -> Any:
 @app.post("/api/recipients", response_model=RecipientOut, status_code=status.HTTP_201_CREATED)
 def create_recipient(body: RecipientIn, conn: Db, caregiver_id: CaregiverId) -> Any:
     return conn.execute(
-        """insert into public.care_recipients (caregiver_id, name, phone, language, timezone)
-           values (%s, %s, %s, %s, %s) returning *""",
-        (caregiver_id, body.name, body.phone, body.language, body.timezone),
+        """insert into public.care_recipients
+             (caregiver_id, name, phone, language, timezone, caregiver_name, birth_year)
+           values (%s, %s, %s, %s, %s, %s, %s) returning *""",
+        (
+            caregiver_id,
+            body.name,
+            body.phone,
+            body.language,
+            body.timezone,
+            body.caregiver_name,
+            body.birth_year,
+        ),
     ).fetchone()
 
 
 @app.put("/api/recipients/{recipient_id}", response_model=RecipientOut)
 def update_recipient(body: RecipientIn, conn: Db, recipient: Recipient) -> Any:
     return conn.execute(
-        """update public.care_recipients set name = %s, phone = %s, language = %s, timezone = %s
+        """update public.care_recipients
+           set name = %s, phone = %s, language = %s, timezone = %s,
+               caregiver_name = %s, birth_year = %s
            where id = %s returning *""",
-        (body.name, body.phone, body.language, body.timezone, recipient["id"]),
+        (
+            body.name,
+            body.phone,
+            body.language,
+            body.timezone,
+            body.caregiver_name,
+            body.birth_year,
+            recipient["id"],
+        ),
     ).fetchone()
 
 
@@ -153,12 +220,15 @@ def overview(conn: Db, caregiver_id: CaregiverId) -> Any:
         open_items = [m for m in medicines if m["outcome"] == "unconfirmed"]
         upcoming = [m for m in open_items if m["status"] == "upcoming"]
         outcomes = [m["outcome"] for m in medicines]
+        followups = open_followups(conn, recipient)
         people.append(
             {
                 "recipient": recipient,
                 "not_confirmed": len(open_items) - len(upcoming),
                 "reported_not_taken": outcomes.count("reported_not_taken"),
                 "uncertain": outcomes.count("uncertain"),
+                "followups": len(followups),
+                "urgent_followups": sum(f["urgency"] == "urgent" for f in followups),
                 "next_medicine": next(iter(upcoming), None),
                 "next_appointment": next(
                     iter(upcoming_appointments(conn, recipient, now, today)), None
@@ -185,11 +255,13 @@ def list_medicines(conn: Db, recipient: Recipient) -> Any:
 def create_medicine(body: MedicineIn, conn: Db, recipient: Recipient) -> Any:
     return conn.execute(
         """insert into public.medicine_schedules
-             (recipient_id, medicine_name, instructions, reminder_time, start_date, end_date)
-           values (%s, %s, %s, %s, %s, %s) returning *""",
+             (recipient_id, medicine_name, medicine_cue, instructions, reminder_time,
+              start_date, end_date)
+           values (%s, %s, %s, %s, %s, %s, %s) returning *""",
         (
             recipient["id"],
             body.medicine_name,
+            body.medicine_cue,
             body.instructions,
             body.reminder_time,
             body.start_date,
@@ -209,6 +281,12 @@ def set_medicine_status(
     ).fetchone()
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Medicine schedule not found.")
+    if not body.is_active:
+        for reminder in conn.execute(
+            "select id from public.reminders where schedule_id = %s and outcome = 'snoozed'",
+            (schedule_id,),
+        ).fetchall():
+            cancel_or_fail(conn, reminder["id"])
     return row
 
 
@@ -252,6 +330,8 @@ def today_dashboard(conn: Db, recipient: Recipient) -> Any:
     now = now_utc()
     today, medicines = todays_medicines(conn, recipient, now)
     return {
+        "calls_enabled": bolna.is_configured(),
+        "followups": open_followups(conn, recipient),
         "recipient": recipient,
         "today": today,
         "medicines": medicines,
@@ -263,7 +343,82 @@ def today_dashboard(conn: Db, recipient: Recipient) -> Any:
     "/api/recipients/{recipient_id}/reminders/{reminder_id}/outcome", response_model=OutcomeOut
 )
 def set_reminder_outcome(reminder_id: UUID, body: OutcomeIn, conn: Db, recipient: Recipient) -> Any:
-    row = record_caregiver_outcome(conn, recipient["id"], reminder_id, body.outcome, now_utc())
-    if row is None:
+    reminder = own_reminder(conn, recipient, reminder_id)
+    if reminder["schedule_id"] is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This reminder is not for a medicine.")
+    cancel_or_fail(conn, reminder_id)
+    set_outcome(conn, reminder_id, body.outcome, "caregiver", now_utc())
+    return {"reminder_id": reminder_id, "outcome": body.outcome}
+
+
+def own_reminder(conn: Connection[DictRow], recipient: DictRow, reminder_id: UUID) -> DictRow:
+    reminder = get_reminder(conn, recipient["id"], reminder_id)
+    if reminder is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Reminder not found.")
-    return row
+    return reminder
+
+
+def cancel_or_fail(conn: Connection[DictRow], reminder_id: UUID) -> None:
+    """Cancel an arranged callback, or save nothing, so the website never hides a coming call."""
+    try:
+        cancel_callbacks(conn, reminder_id, now_utc())
+    except bolna.BolnaError as error:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            f"Not saved: the callback already arranged could not be cancelled. {error}",
+        ) from error
+
+
+def call_about(conn: Connection[DictRow], recipient: DictRow, reminder_id: UUID) -> dict[str, UUID]:
+    reminder = own_reminder(conn, recipient, reminder_id)
+    if pending_callbacks(conn, reminder_id, now_utc()):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "They asked for a callback, already arranged."
+        )
+    try:
+        return {"execution_id": call_now(conn, recipient, reminder, now_utc())}
+    except CallRefused as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except bolna.BolnaError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
+
+
+@app.post(
+    "/api/recipients/{recipient_id}/reminders/{reminder_id}/call",
+    response_model=CallOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def call_about_medicine(reminder_id: UUID, conn: Db, recipient: Recipient) -> Any:
+    """Phone the older adult now. This rings a real phone."""
+    return call_about(conn, recipient, reminder_id)
+
+
+@app.post(
+    "/api/recipients/{recipient_id}/appointments/{appointment_id}/call",
+    response_model=CallOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def call_about_appointment(appointment_id: UUID, conn: Db, recipient: Recipient) -> Any:
+    """Phone the older adult now. This rings a real phone."""
+    if not conn.execute(
+        "select 1 from public.appointments where id = %s and recipient_id = %s",
+        (appointment_id, recipient["id"]),
+    ).fetchone():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Appointment not found.")
+    now = now_utc()
+    today = now.astimezone(ZoneInfo(recipient["timezone"])).date()
+    return call_about(conn, recipient, save_appointment_reminder(conn, appointment_id, today, now))
+
+
+@app.post(
+    "/api/recipients/{recipient_id}/followups/{followup_id}/handled",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def mark_followup_handled(followup_id: UUID, conn: Db, recipient: Recipient) -> None:
+    done = conn.execute(
+        """update public.followup_requests set handled_at = coalesce(handled_at, %s)
+           where id = %s and recipient_id = %s returning id""",
+        (now_utc(), followup_id, recipient["id"]),
+    ).fetchone()
+    if done is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found.")

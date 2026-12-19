@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Field,
     NaiveDatetime,
     StringConstraints,
     model_validator,
@@ -48,6 +49,10 @@ def _blank_to_none(value: object) -> object:
     return None if isinstance(value, str) and not value.strip() else value
 
 
+OptionalText120 = Annotated[Annotated[str, _text(120)] | None, BeforeValidator(_blank_to_none)]
+OptionalText200 = Annotated[Annotated[str, _text(200)] | None, BeforeValidator(_blank_to_none)]
+
+
 class RequestModel(BaseModel):
     # Unknown fields (such as a caregiver_id) are rejected rather than silently ignored.
     model_config = ConfigDict(extra="forbid")
@@ -58,6 +63,10 @@ class RecipientIn(RequestModel):
     phone: Annotated[str, AfterValidator(_phone)]
     language: Language
     timezone: Annotated[str, AfterValidator(_timezone)] = "Asia/Kolkata"
+    caregiver_name: OptionalText120 = None
+    birth_year: Annotated[
+        Annotated[int, Field(ge=1900, le=2100)] | None, BeforeValidator(_blank_to_none)
+    ] = None
 
 
 class RecipientOut(BaseModel):
@@ -66,10 +75,13 @@ class RecipientOut(BaseModel):
     phone: str
     language: str
     timezone: str
+    caregiver_name: str | None
+    birth_year: int | None
 
 
 class MedicineIn(RequestModel):
     medicine_name: Annotated[str, _text(200)]
+    medicine_cue: OptionalText200 = None  # what it looks like
     instructions: Annotated[str, _text(1000)]
     reminder_time: Annotated[time, AfterValidator(_minute_precision)]
     start_date: date
@@ -89,6 +101,7 @@ class MedicineStatusIn(RequestModel):
 class MedicineOut(BaseModel):
     id: UUID
     medicine_name: str
+    medicine_cue: str | None
     instructions: str
     reminder_time: time
     start_date: date
@@ -114,11 +127,19 @@ class AppointmentOut(BaseModel):
     preparation_instructions: str | None
 
 
-Outcome = Literal["reported_taken", "reported_not_taken", "snoozed", "uncertain", "unconfirmed"]
+Outcome = Literal[
+    "reported_taken",
+    "reported_not_taken",
+    "snoozed",
+    "uncertain",
+    "unconfirmed",
+    "stopped",  # asked not to be called again for this reminder
+    "acknowledged",  # appointments only
+]
 
 
 class OutcomeIn(RequestModel):
-    # "snoozed" is missing on purpose: only the older adult can ask for a callback.
+    # "snoozed" and "stopped" are missing on purpose: only the older adult can ask for those.
     # "unconfirmed" undoes an outcome recorded by mistake.
     outcome: Literal["reported_taken", "reported_not_taken", "uncertain", "unconfirmed"]
 
@@ -128,7 +149,17 @@ class OutcomeOut(BaseModel):
     outcome: Outcome
 
 
-class TodayMedicine(BaseModel):
+class CallOut(BaseModel):
+    execution_id: UUID
+
+
+class CallState(BaseModel):
+    callback_at: datetime | None
+    last_call_at: datetime | None
+    last_call_status: str | None  # from Bolna; says nothing about the medicine
+
+
+class TodayMedicine(CallState):
     reminder_id: UUID
     medicine_name: str
     instructions: str
@@ -138,11 +169,24 @@ class TodayMedicine(BaseModel):
     outcome: Outcome
 
 
+class TodayAppointment(AppointmentOut, CallState):
+    outcome: Outcome
+
+
+class Followup(BaseModel):
+    id: UUID
+    reason: str
+    urgency: Literal["normal", "urgent"]
+    created_at: datetime
+
+
 class TodayOut(BaseModel):
+    calls_enabled: bool
+    followups: list[Followup]
     recipient: RecipientOut
     today: date
     medicines: list[TodayMedicine]
-    appointments: list[AppointmentOut]
+    appointments: list[TodayAppointment]
 
 
 class OverviewItem(BaseModel):
@@ -150,5 +194,7 @@ class OverviewItem(BaseModel):
     not_confirmed: int  # time has passed and nobody has reported either way
     reported_not_taken: int
     uncertain: int
+    followups: int
+    urgent_followups: int
     next_medicine: TodayMedicine | None
     next_appointment: AppointmentOut | None

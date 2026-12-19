@@ -9,11 +9,14 @@ export type Recipient = {
   phone: string;
   language: string;
   timezone: string;
+  caregiver_name: string | null;
+  birth_year: number | null;
 };
 
 export type Medicine = {
   id: string;
   medicine_name: string;
+  medicine_cue: string | null;
   instructions: string;
   reminder_time: string;
   start_date: string;
@@ -34,9 +37,18 @@ export type Outcome =
   | "reported_not_taken"
   | "snoozed"
   | "uncertain"
-  | "unconfirmed";
+  | "unconfirmed"
+  | "stopped"
+  | "acknowledged";
 
-export type TodayMedicine = {
+/** What Bolna last reported about a call. It says nothing about whether a medicine was taken. */
+export type CallState = {
+  callback_at: string | null;
+  last_call_at: string | null;
+  last_call_status: string | null;
+};
+
+export type TodayMedicine = CallState & {
   reminder_id: string;
   medicine_name: string;
   instructions: string;
@@ -45,11 +57,22 @@ export type TodayMedicine = {
   outcome: Outcome;
 };
 
+export type TodayAppointment = Appointment & CallState & { outcome: Outcome };
+
+export type Followup = {
+  id: string;
+  reason: string;
+  urgency: "normal" | "urgent";
+  created_at: string;
+};
+
 export type Today = {
+  calls_enabled: boolean;
+  followups: Followup[];
   recipient: Recipient;
   today: string;
   medicines: TodayMedicine[];
-  appointments: Appointment[];
+  appointments: TodayAppointment[];
 };
 
 export type OverviewItem = {
@@ -57,6 +80,8 @@ export type OverviewItem = {
   not_confirmed: number;
   reported_not_taken: number;
   uncertain: number;
+  followups: number;
+  urgent_followups: number;
   next_medicine: TodayMedicine | null;
   next_appointment: Appointment | null;
 };

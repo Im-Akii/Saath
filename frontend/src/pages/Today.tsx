@@ -1,16 +1,17 @@
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  ApiError,
   request,
   useResource,
+  type CallState,
+  type Followup,
   type Outcome,
   type Recipient,
   type Today as TodayData,
+  type TodayAppointment,
   type TodayMedicine,
 } from "../api";
 import { dayIn, isoDateIn, plainDate, timeIn, zoneLabel } from "../format";
-import { ErrorNote, Loading, Status } from "../ui";
+import { ErrorNote, Loading, Status, useAction } from "../ui";
 
 const OUTCOMES: Record<Outcome, { kind: "on" | "off" | "soon" | "alert" | "unsure"; label: string }> =
   {
@@ -19,6 +20,8 @@ const OUTCOMES: Record<Outcome, { kind: "on" | "off" | "soon" | "alert" | "unsur
     snoozed: { kind: "soon", label: "Asked for a callback" },
     uncertain: { kind: "unsure", label: "Not sure" },
     unconfirmed: { kind: "off", label: "Not confirmed" },
+    stopped: { kind: "alert", label: "Asked for no more calls" },
+    acknowledged: { kind: "on", label: "Heard the reminder" },
   };
 
 const CHOICES: [Outcome, string][] = [
@@ -27,37 +30,130 @@ const CHOICES: [Outcome, string][] = [
   ["uncertain", "Not sure"],
 ];
 
+const CALL_STATUS: Record<string, string> = {
+  scheduled: "arranged",
+  queued: "being placed",
+  rescheduled: "being placed",
+  initiated: "being placed",
+  ringing: "ringing",
+  "in-progress": "in progress",
+  "call-disconnected": "ended",
+  completed: "ended",
+  "no-answer": "not answered",
+  busy: "line was busy",
+  stopped: "cancelled",
+  canceled: "cancelled",
+};
+
+const isComing = (callbackAt: string | null): callbackAt is string =>
+  callbackAt !== null && new Date(callbackAt) > new Date();
+
+function CallNote({ item, zone }: { item: CallState; zone: string }) {
+  if (isComing(item.callback_at)) {
+    return <p className="muted small">Callback at {timeIn(item.callback_at, zone)}</p>;
+  }
+  if (!item.last_call_at || !item.last_call_status) return null;
+  return (
+    <p className="muted small">
+      Last call, {timeIn(item.last_call_at, zone)}:{" "}
+      {CALL_STATUS[item.last_call_status] ?? "did not go through"}
+    </p>
+  );
+}
+
+const canCall = (item: CallState & { outcome: Outcome }) =>
+  !isComing(item.callback_at) &&
+  !["reported_taken", "acknowledged", "stopped"].includes(item.outcome);
+
+type RowProps = { recipient: Recipient; callsEnabled: boolean; onChanged: () => Promise<void> };
+
+function CallButton({
+  path,
+  about,
+  recipient,
+  action,
+  onChanged,
+}: {
+  path: string;
+  about: string;
+  recipient: Recipient;
+  action: ReturnType<typeof useAction>;
+  onChanged: () => Promise<void>;
+}) {
+  function call() {
+    const question = `Call ${recipient.name} now on ${recipient.phone} about ${about}? Their phone will ring.`;
+    if (!window.confirm(question)) return;
+    void action.run(async () => {
+      await request(`recipients/${recipient.id}/${path}/call`, "POST");
+      await onChanged();
+    });
+  }
+  return (
+    <button type="button" className="button-quiet" disabled={action.busy} onClick={call}>
+      Call now<span className="visually-hidden"> about {about}</span>
+    </button>
+  );
+}
+
+function FollowupRow({
+  followup,
+  recipient,
+  onChanged,
+}: Omit<RowProps, "callsEnabled"> & { followup: Followup }) {
+  const { busy, error, run } = useAction();
+  const zone = recipient.timezone;
+
+  return (
+    <li className="row">
+      <span className="row-time">{timeIn(followup.created_at, zone)}</span>
+      <div className="row-main">
+        <p>{followup.reason}</p>
+        <p className="muted small">{dayIn(followup.created_at, zone)}</p>
+        {error && <ErrorNote>{error}</ErrorNote>}
+      </div>
+      <div className="row-side">
+        <Status kind={followup.urgency === "urgent" ? "alert" : "unsure"}>
+          {followup.urgency === "urgent" ? "Urgent" : "Not urgent"}
+        </Status>
+        <button
+          type="button"
+          className="button-quiet"
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              await request(`recipients/${recipient.id}/followups/${followup.id}/handled`, "POST");
+              await onChanged();
+            })
+          }
+        >
+          Mark as handled
+        </button>
+      </div>
+    </li>
+  );
+}
+
 function MedicineRow({
   medicine,
   recipient,
+  callsEnabled,
   onChanged,
-}: {
-  medicine: TodayMedicine;
-  recipient: Recipient;
-  onChanged: () => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+}: RowProps & { medicine: TodayMedicine }) {
+  const action = useAction();
+  const { busy, error } = action;
   const confirmed = medicine.outcome !== "unconfirmed";
   const upcoming = !confirmed && medicine.status === "upcoming";
   const { kind, label } = OUTCOMES[medicine.outcome];
 
-  async function record(outcome: Outcome) {
-    setBusy(true);
-    setError(undefined);
-    try {
+  const record = (outcome: Outcome) =>
+    action.run(async () => {
       await request(
         `recipients/${recipient.id}/reminders/${medicine.reminder_id}/outcome`,
         "PUT",
         { outcome },
       );
       await onChanged();
-    } catch (reason) {
-      setError(reason instanceof ApiError ? reason.message : "That was not saved. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
 
   return (
     <li className="row">
@@ -65,6 +161,7 @@ function MedicineRow({
       <div className="row-main">
         <h3>{medicine.medicine_name}</h3>
         <p>{medicine.instructions}</p>
+        <CallNote item={medicine} zone={recipient.timezone} />
         {!upcoming && (
           <div className="actions" role="group" aria-label={`Outcome for ${medicine.medicine_name}`}>
             {confirmed ? (
@@ -89,12 +186,67 @@ function MedicineRow({
                 </button>
               ))
             )}
+            {callsEnabled && canCall(medicine) && (
+              <CallButton
+                path={`reminders/${medicine.reminder_id}`}
+                about={medicine.medicine_name}
+                recipient={recipient}
+                action={action}
+                onChanged={onChanged}
+              />
+            )}
           </div>
         )}
         {error && <ErrorNote>{error}</ErrorNote>}
       </div>
       <div className="row-side">
         {upcoming ? <Status kind="soon">Upcoming</Status> : <Status kind={kind}>{label}</Status>}
+      </div>
+    </li>
+  );
+}
+
+function AppointmentRow({
+  appointment,
+  today,
+  recipient,
+  callsEnabled,
+  onChanged,
+}: RowProps & { appointment: TodayAppointment; today: string }) {
+  const action = useAction();
+  const zone = recipient.timezone;
+  const { kind, label } = OUTCOMES[appointment.outcome];
+
+  return (
+    <li className="row">
+      <span className="row-time">{timeIn(appointment.scheduled_at, zone)}</span>
+      <div className="row-main">
+        <h3>{appointment.title}</h3>
+        <p>{appointment.location}</p>
+        {appointment.preparation_instructions && (
+          <p>Clinic's preparation: {appointment.preparation_instructions}</p>
+        )}
+        <CallNote item={appointment} zone={zone} />
+        {callsEnabled && canCall(appointment) && (
+          <div className="actions">
+            <CallButton
+              path={`appointments/${appointment.id}`}
+              about={appointment.title}
+              recipient={recipient}
+              action={action}
+              onChanged={onChanged}
+            />
+          </div>
+        )}
+        {action.error && <ErrorNote>{action.error}</ErrorNote>}
+      </div>
+      <div className="row-side">
+        <Status kind="soon">
+          {isoDateIn(zone, new Date(appointment.scheduled_at)) === today
+            ? "Today"
+            : dayIn(appointment.scheduled_at, zone)}
+        </Status>
+        {appointment.outcome !== "unconfirmed" && <Status kind={kind}>{label}</Status>}
       </div>
     </li>
   );
@@ -114,7 +266,7 @@ export function Today({ recipient }: { recipient: Recipient }) {
       <Loading />
     );
   }
-  const { medicines, appointments } = data;
+  const { medicines, appointments, followups, calls_enabled: callsEnabled } = data;
   const zone = recipient.timezone;
 
   return (
@@ -131,8 +283,26 @@ export function Today({ recipient }: { recipient: Recipient }) {
         </ErrorNote>
       )}
       <p className="note">
-        Reminder calls are not switched on yet. Saath is not phoning {recipient.name}.
+        {callsEnabled
+          ? `Saath does not phone by itself yet. ${recipient.name} gets a call only when you choose “Call now” or they asked for a callback.`
+          : `Reminder calls are not switched on yet. Saath is not phoning ${recipient.name}.`}
       </p>
+
+      {followups.length > 0 && (
+        <section aria-labelledby="help-requests">
+          <h2 id="help-requests">{recipient.name} asked for your help</h2>
+          <ul className="card rows">
+            {followups.map((followup) => (
+              <FollowupRow
+                key={followup.id}
+                followup={followup}
+                recipient={recipient}
+                onChanged={reload}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section aria-labelledby="medicines-today">
         <h2 id="medicines-today">Medicines today</h2>
@@ -148,6 +318,7 @@ export function Today({ recipient }: { recipient: Recipient }) {
                   key={medicine.reminder_id}
                   medicine={medicine}
                   recipient={recipient}
+                  callsEnabled={callsEnabled}
                   onChanged={reload}
                 />
               ))}
@@ -169,23 +340,14 @@ export function Today({ recipient }: { recipient: Recipient }) {
         ) : (
           <ul className="card rows">
             {appointments.map((appointment) => (
-              <li key={appointment.id} className="row">
-                <span className="row-time">{timeIn(appointment.scheduled_at, zone)}</span>
-                <div className="row-main">
-                  <h3>{appointment.title}</h3>
-                  <p>{appointment.location}</p>
-                  {appointment.preparation_instructions && (
-                    <p>Clinic's preparation: {appointment.preparation_instructions}</p>
-                  )}
-                </div>
-                <div className="row-side">
-                  <Status kind="soon">
-                    {isoDateIn(zone, new Date(appointment.scheduled_at)) === data.today
-                      ? "Today"
-                      : dayIn(appointment.scheduled_at, zone)}
-                  </Status>
-                </div>
-              </li>
+              <AppointmentRow
+                key={appointment.id}
+                appointment={appointment}
+                today={data.today}
+                recipient={recipient}
+                callsEnabled={callsEnabled}
+                onChanged={reload}
+              />
             ))}
           </ul>
         )}

@@ -57,6 +57,7 @@ export function Medicines({ recipient }: { recipient: Recipient }) {
                     <span className="row-time">{plainTime(medicine.reminder_time)}</span>
                     <div className="row-main">
                       <h3>{medicine.medicine_name}</h3>
+                      {medicine.medicine_cue && <p>Looks like: {medicine.medicine_cue}</p>}
                       <p>{medicine.instructions}</p>
                       <p className="muted small">
                         Daily from {plainDate(medicine.start_date)}
@@ -95,6 +96,12 @@ export function Medicines({ recipient }: { recipient: Recipient }) {
           <Form onSubmit={add} submitLabel="Add medicine">
             <Field label="Medicine name">
               <input name="medicine_name" maxLength={200} required />
+            </Field>
+            <Field
+              label="What it looks like (optional)"
+              hint="Said in reminder calls, for example “small white tablet”"
+            >
+              <input name="medicine_cue" maxLength={200} />
             </Field>
             <Field
               label="Prescribed instructions"
