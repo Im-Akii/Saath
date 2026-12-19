@@ -283,7 +283,7 @@ def test_followup_reaches_the_website_until_handled(asha, tool, reminder_id):
         reason="Feels dizzy",
         urgency="high",
     )
-    assert (reply["ok"], reply["caregiver_was_messaged"]) == (True, False)
+    assert (reply["ok"], reply["caregiver_was_messaged"]) == (True, True)
     tool("request_caregiver_followup", reminder_id=reminder_id, reason="Wants a chat")
     followups = asha.get("today").json()["followups"]
     assert [(f["reason"], f["urgency"]) for f in followups] == [
@@ -491,3 +491,72 @@ def test_call_now_replaces_the_waiting_retry(asha, reminder_id, phone, unanswere
     freeze(monkeypatch, NOON + minutes(3))
     assert asha.send("POST", f"reminders/{reminder_id}/call", {}).status_code == 202
     assert (len(phone.calls), len(phone.stops)) == (3, 1)
+
+
+# --- WhatsApp alerts ------------------------------------------------------------------------
+
+
+def ask_for_help(tool, reminder_id, **body):
+    body = {"reason": "Feels dizzy", "urgency": "urgent", **body}
+    return tool("request_caregiver_followup", reminder_id=reminder_id, **body)
+
+
+def test_help_request_alerts_without_health_details(tool, reminder_id, phone):
+    ask_for_help(tool, reminder_id)
+    ask_for_help(tool, reminder_id, urgency="normal")
+    assert phone.messages == [
+        "Kamala Example asked for your help. It sounded urgent. "
+        "Open Saath to see why, or phone them.",
+        "Kamala Example asked for your help. Open Saath to see why, or phone them.",
+    ]
+
+
+def test_help_request_is_saved_even_if_the_alert_fails(asha, tool, reminder_id, phone, monkeypatch):
+    phone.twilio_fails = True
+    reply = ask_for_help(tool, reminder_id)
+    assert (reply["ok"], reply["caregiver_was_messaged"]) == (True, False)
+    phone.twilio_fails = False
+    monkeypatch.setattr(get_settings(), "twilio_auth_token", "")  # alerts not set up
+    assert ask_for_help(tool, reminder_id)["caregiver_was_messaged"] is False
+    assert len(asha.get("today").json()["followups"]) == 2
+    assert phone.messages == []
+
+
+def test_only_the_last_unanswered_call_alerts(asha, reminder_id, phone, unanswered):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    unanswered(NOON + minutes(1))
+    unanswered(NOON + minutes(7))
+    assert phone.messages == []
+    unanswered(NOON + minutes(13))
+    assert phone.messages == [
+        "Saath could not reach Kamala Example by phone about the 8:30 AM medicine reminder. "
+        "This does not mean that anything was missed."
+    ]
+
+
+def test_alert_if_another_try_cannot_be_arranged(asha, reminder_id, phone, unanswered):
+    asha.send("POST", f"reminders/{reminder_id}/call", {})
+    phone.fail = True
+    unanswered(NOON + minutes(1))
+    assert len(phone.messages) == 1
+
+
+def test_stop_request_alerts_once_and_other_answers_do_not(
+    tool, reminder_id, appointment_reminder, phone
+):
+    def say(reminder, outcome):
+        tool(
+            "record_reminder_response",
+            reminder_id=reminder,
+            outcome=outcome,
+            idempotency_key="same-call",
+        )
+
+    for outcome in ("reported_not_taken", "uncertain", "reported_taken"):
+        say(reminder_id, outcome)
+    assert phone.messages == []
+    say(appointment_reminder, "stopped")
+    say(appointment_reminder, "stopped")
+    assert phone.messages == [
+        "Kamala Example asked Saath to stop calling about an appointment reminder."
+    ]

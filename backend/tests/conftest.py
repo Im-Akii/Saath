@@ -17,6 +17,10 @@ os.environ["SUPABASE_JWT_SECRET"] = ""
 os.environ["BOLNA_API_KEY"] = "test-bolna-key"
 os.environ["BOLNA_AGENT_ID"] = "test-agent"
 os.environ["BOLNA_TOOL_SECRET"] = TOOL_SECRET
+os.environ["TWILIO_ACCOUNT_SID"] = "test-sid"
+os.environ["TWILIO_AUTH_TOKEN"] = "test-token"
+os.environ["TWILIO_WHATSAPP_FROM"] = "whatsapp:+910000000091"
+os.environ["CAREGIVER_WHATSAPP_TO"] = "+910000000092"
 
 import httpx  # noqa: E402
 import jwt  # noqa: E402
@@ -57,13 +61,30 @@ def signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeBolna:
-    """Records what would have been sent to Bolna. No test can reach the network or a phone."""
+    """Records what would have gone to Bolna and Twilio. No test can reach the network."""
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, Any]] = []
         self.fail = False
+        self.messages: list[str] = []
+        self.twilio_fails = False
 
-    def post(self, url: str, *, json: Any, headers: dict[str, str], timeout: float) -> Any:
+    def post(self, url: str, *, timeout: float, **sent: Any) -> Any:
+        if url.startswith("https://api.twilio.com/"):
+            return self.twilio(url, **sent)
+        return self.bolna(url, **sent)
+
+    def twilio(self, url: str, *, data: dict[str, str], auth: tuple[str, str]) -> Any:
+        assert url.endswith("/2010-04-01/Accounts/test-sid/Messages.json")
+        assert auth == ("test-sid", "test-token")
+        assert data["From"] == "whatsapp:+910000000091"
+        assert data["To"] == "whatsapp:+910000000092"
+        if self.twilio_fails:
+            return httpx.Response(400, json={"code": 63015, "message": "has not joined"})
+        self.messages.append(data["Body"])
+        return httpx.Response(201, json={"status": "queued"})
+
+    def bolna(self, url: str, *, json: Any, headers: dict[str, str]) -> Any:
         assert headers == {"Authorization": "Bearer test-bolna-key"}
         if self.fail:
             return httpx.Response(400, json={"message": "balance is too low"})

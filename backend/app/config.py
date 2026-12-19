@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     bolna_agent_id: str = ""
     # Shared with Bolna so that only its agent can use /tools and /webhooks. Empty = all refused.
     bolna_tool_secret: str = ""
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_whatsapp_from: str = ""
+    # One number for the whole server, so run it for one caregiver only while alerts are on.
+    caregiver_whatsapp_to: str = ""
 
     @property
     def issuer(self) -> str:

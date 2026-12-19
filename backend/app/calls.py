@@ -45,6 +45,10 @@ class CallRefused(Exception):
     """Saath will not place this call. The message explains why."""
 
 
+class NoMoreTries(CallRefused):
+    """Nobody answered, and Saath will not call again by itself."""
+
+
 def clock(moment: datetime) -> str:
     return moment.strftime("%I:%M %p").lstrip("0")
 
@@ -164,7 +168,7 @@ def retry_unanswered_call(
     ).fetchone()
     assert unanswered is not None
     if unanswered["n"] >= MAX_UNANSWERED:
-        raise CallRefused("Several calls in a row were not answered.")
+        raise NoMoreTries("Several calls in a row were not answered.")
     if pending_callbacks(conn, reminder["reminder_id"], now):
         raise CallRefused("Another call is already arranged.")
     place_reminder_call(conn, recipient, reminder, now, now + RETRY_AFTER)

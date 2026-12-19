@@ -2,8 +2,8 @@
 
 Do this on the agent **Saath - Live**. Leave "Saath - Care Reminder Test" alone.
 
-Placing calls, `schedule_callback` and the status webhook work with the real Bolna service. The other four
-tools have only been tested against a stand-in. Points marked **check** are not settled by Bolna's documentation, so confirm them on the first call.
+Placing calls, `schedule_callback`, `record_reminder_response` and the status webhook work with the real
+Bolna service. The other three tools have only been tested against a stand-in. Points marked **check** are not settled by Bolna's documentation, so confirm them on the first call.
 
 ## 1. Update the database
 
@@ -168,11 +168,11 @@ Add these lines to **Current Call Context**, so the tools get the right values:
 **Check** that Bolna fills in `{{execution_id}}`. If it does not, Saath ignores the key and still saves
 the answer.
 
-Replace the second line of **Requests Help / Feels Unwell**. Saath shows the request on the website but
-does not message the caregiver yet, so "has been notified" would be untrue:
+Replace the second line of **Requests Help / Feels Unwell**. Saath knows whether a WhatsApp message was
+sent, but never whether it was read, so "has been notified" could be untrue:
 
 ```text
-- Only after ok: true, say that the request is saved for {{caregiver_name}} to see, and that if it feels urgent they should phone {{caregiver_name}}, someone nearby or a doctor now.
+- Only after ok: true: if caregiver_was_messaged is true, say that a message has been sent to {{caregiver_name}}. Otherwise say that the request is saved for {{caregiver_name}} to see. Never say that they have read it. If it feels urgent, ask them to phone {{caregiver_name}}, someone nearby or a doctor now.
 ```
 
 ## 6. Call status and incoming calls
@@ -193,6 +193,15 @@ does not message the caregiver yet, so "has been notified" would be untrue:
    Bolna documents a 2-minute minimum and 10-minute rounding for batches, and nothing for single calls.
    A 5-minute callback was dialled on time.
 
+## WhatsApp alerts (optional)
+
+Fill in the four settings at the end of `backend/.env.example` and restart the backend. With Twilio's
+WhatsApp Sandbox, the caregiver's phone must first send the join message that Twilio shows.
+
+The caregiver gets a message when nobody answers after the last try, when help is requested, and when the
+person asks not to be called again. Messages leave out medicine names and symptoms. Twilio accepting a
+message does not prove delivery: if none arrives, look in Twilio under **Monitor > Logs > Messaging**.
+
 ## What Saath sends with a call
 
 Every variable in the prompt, always: `call_direction`, `reminder_type`, `reminder_id`, `greeting`,
@@ -206,5 +215,5 @@ sent with it. The prompt does not use it, and `{{execution_id}}` is Bolna's own 
 ## Not built yet
 
 - Calls that start by themselves at reminder times.
-- WhatsApp or any other message to the caregiver.
+- A WhatsApp number for each caregiver: all alerts go to the one number in `backend/.env`.
 - A help request on an incoming call when the person has no open reminder: the tool needs a `reminder_id`.

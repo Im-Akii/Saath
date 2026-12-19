@@ -25,6 +25,7 @@ from .calls import (
     FINISHED,
     UNANSWERED,
     CallRefused,
+    NoMoreTries,
     appointment_variables,
     cancel_callbacks,
     clock,
@@ -37,6 +38,7 @@ from .calls import (
 from .config import get_settings
 from .db import AgentDb, act_as_caregiver
 from .reminders import get_reminder, list_reminders, save_reminders, set_outcome
+from .whatsapp import alert_caregiver
 
 logger = logging.getLogger("uvicorn.error")
 Result = dict[str, Any]
@@ -138,6 +140,14 @@ def open_reminder(conn: Connection[DictRow], reminder_id: UUID) -> tuple[DictRow
     return None if reminder is None else (recipient, reminder)
 
 
+def spoken_reminder(recipient: DictRow, reminder: DictRow) -> str:
+    """Names a reminder in an alert without saying which medicine or appointment it is."""
+    if reminder["appointment_id"]:
+        return "an appointment reminder"
+    local = reminder["scheduled_at"].astimezone(ZoneInfo(recipient["timezone"]))
+    return f"the {clock(local)} medicine reminder"
+
+
 def phone_number(raw: str) -> str:
     return "+" + re.sub(r"\D", "", raw)
 
@@ -214,7 +224,7 @@ def record_reminder_response(body: ResponseIn, conn: AgentDb) -> Result:
     found = open_reminder(conn, body.reminder_id)
     if found is None:
         return failed(NOT_FOUND)
-    _, reminder = found
+    recipient, reminder = found
     is_medicine = reminder["schedule_id"] is not None
     if body.outcome in ("reported_taken", "reported_not_taken") and not is_medicine:
         return failed("This is an appointment reminder. Use acknowledged, uncertain or stopped.")
@@ -230,6 +240,9 @@ def record_reminder_response(body: ResponseIn, conn: AgentDb) -> Result:
     now = now_utc()
     if is_new:
         set_outcome(conn, body.reminder_id, body.outcome, "older_adult", now)
+        if body.outcome == "stopped":
+            about = spoken_reminder(recipient, reminder)
+            alert_caregiver(f"{recipient['name']} asked Saath to stop calling about {about}.")
     # A repeated request tries again to cancel, unless something newer has been recorded since.
     is_current = is_new or reminder["outcome"] == body.outcome
     # Calling again after "uncertain" could lead to a second dose.
@@ -286,11 +299,17 @@ def request_caregiver_followup(body: FollowupIn, conn: AgentDb) -> Result:
            values (%s, %s, %s, %s)""",
         (recipient["id"], body.reminder_id, body.reason.strip(), body.urgency),
     )
+    urgent = " It sounded urgent." if body.urgency == "urgent" else ""
+    messaged = alert_caregiver(
+        f"{recipient['name']} asked for your help.{urgent} Open Saath to see why, or phone them."
+    )
     return {
         "ok": True,
-        "caregiver_was_messaged": False,
-        "message": "Saved on the Saath website for the caregiver to see. They have not been "
-        "phoned or messaged, so do not say that they know already.",
+        "caregiver_was_messaged": messaged,
+        "message": "A WhatsApp message was sent to the caregiver. They may not have read it yet."
+        if messaged
+        else "Saved on the Saath website for the caregiver to see. They have not been phoned or "
+        "messaged, so do not say that they know already.",
     }
 
 
@@ -338,4 +357,11 @@ def bolna_webhook(execution: dict[str, Any], conn: AgentDb) -> Result:
                 retry_unanswered_call(conn, *found, now_utc())
             except (bolna.BolnaError, CallRefused) as reason:
                 logger.warning("No further try for call %s: %s", execution_id, reason)
+                if isinstance(reason, NoMoreTries | bolna.BolnaError):
+                    recipient, reminder = found
+                    alert_caregiver(
+                        f"Saath could not reach {recipient['name']} by phone about "
+                        f"{spoken_reminder(recipient, reminder)}. "
+                        "This does not mean that anything was missed."
+                    )
     return {"ok": True}
