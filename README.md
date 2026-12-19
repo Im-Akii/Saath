@@ -61,8 +61,8 @@ Sign in and save a profile first. Then, from `backend/`:
 .venv\Scripts\python -m scripts.seed_demo --email you@example.com
 ```
 
-This adds fictional medicines and appointments to your profile, and two fictional caregivers with one
-older adult each. Replace the email with `--remove` to delete exactly that data again.
+This adds fictional medicines and appointments to your first profile, and two fictional people to look
+after. Replace the email with `--remove` to delete exactly that data again.
 
 ## Checks
 

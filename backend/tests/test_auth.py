@@ -51,7 +51,11 @@ def test_legacy_hs256_accepted_only_with_configured_secret(monkeypatch):
         auth.verify_token(make_token(user_id, key="x" * 40, alg="HS256"))
 
 
-@pytest.mark.parametrize("path", ["recipient", "medicines", "appointments", "today"])
+@pytest.mark.parametrize(
+    "path",
+    ["recipients", "overview"]
+    + [f"recipients/{uuid4()}/{page}" for page in ("medicines", "appointments", "today")],
+)
 def test_every_endpoint_requires_a_token(api, path):
     assert api.get(f"/api/{path}").status_code == 401
     bad = {"Authorization": "Bearer garbage"}
@@ -65,4 +69,4 @@ def test_unreachable_key_server_is_503_not_401(api, monkeypatch):
     client = type("Client", (), {"get_signing_key_from_jwt": staticmethod(fail)})
     monkeypatch.setattr(auth, "get_jwks_client", lambda: client)
     headers = {"Authorization": f"Bearer {make_token(uuid4())}"}
-    assert api.get("/api/today", headers=headers).status_code == 503
+    assert api.get("/api/overview", headers=headers).status_code == 503

@@ -5,30 +5,35 @@ import { Field, Form } from "../ui";
 
 export function Profile({
   recipient,
+  isFirst,
   onSaved,
 }: {
   recipient: Recipient | null;
-  onSaved: (recipient: Recipient) => void;
+  isFirst: boolean;
+  onSaved: (recipient: Recipient) => Promise<void>;
 }) {
   const [saved, setSaved] = useState(false);
   const zones = new Set([...(recipient ? [recipient.timezone] : []), ...Object.keys(TIMEZONES)]);
 
   async function save(values: Record<string, string>) {
     setSaved(false);
-    onSaved(await request<Recipient>("recipient", recipient ? "PUT" : "POST", values));
+    const result = recipient
+      ? await request<Recipient>(`recipients/${recipient.id}`, "PUT", values)
+      : await request<Recipient>("recipients", "POST", values);
+    await onSaved(result);
     setSaved(true);
   }
 
   return (
     <div className="narrow">
-      <h1>{recipient ? "Profile" : "Who are you caring for?"}</h1>
+      <h1>{recipient ? `Profile for ${recipient.name}` : isFirst ? "Who are you caring for?" : "Add a person"}</h1>
       {!recipient && (
         <p className="muted">Add their details first. You can then enter medicines and appointments.</p>
       )}
       <Form
         key={JSON.stringify(recipient)}
         onSubmit={save}
-        submitLabel={recipient ? "Save changes" : "Save profile"}
+        submitLabel={recipient ? "Save changes" : "Save person"}
       >
         <Field label="Their name">
           <input name="name" defaultValue={recipient?.name} maxLength={120} required />

@@ -1,9 +1,19 @@
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import { useEffect, useState } from "react";
-import { Navigate, NavLink, Route, Routes } from "react-router-dom";
+import {
+  Link,
+  Navigate,
+  NavLink,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import { useResource, type Recipient } from "./api";
 import { Appointments } from "./pages/Appointments";
 import { Medicines } from "./pages/Medicines";
+import { People } from "./pages/People";
 import { Profile } from "./pages/Profile";
 import { SignIn } from "./pages/SignIn";
 import { Today } from "./pages/Today";
@@ -41,21 +51,25 @@ function SessionGate({ client }: { client: SupabaseClient }) {
 }
 
 function Workspace({ client, email }: { client: SupabaseClient; email: string | undefined }) {
-  const { data, error, reload } = useResource<Recipient>("recipient");
-  const [saved, setSaved] = useState<Recipient>();
-  const recipient = saved ?? data;
-  const needsProfile = !recipient && error?.status === 404;
+  const { data: people, error, reload } = useResource<Recipient[]>("recipients");
+  const navigate = useNavigate();
+
+  async function added(person: Recipient) {
+    await reload();
+    void navigate(`/people/${person.id}/today`);
+  }
 
   return (
     <>
       <header className="topbar">
-        <span className="wordmark">Saath</span>
-        {recipient && (
+        <Link to="/" className="wordmark">
+          Saath
+        </Link>
+        {people && people.length > 0 && (
           <nav aria-label="Main">
-            <NavLink to="/today">Today</NavLink>
-            <NavLink to="/medicines">Medicines</NavLink>
-            <NavLink to="/appointments">Appointments</NavLink>
-            <NavLink to="/profile">Profile</NavLink>
+            <NavLink to="/people" end>
+              People
+            </NavLink>
           </nav>
         )}
         <div className="account">
@@ -69,24 +83,106 @@ function Workspace({ client, email }: { client: SupabaseClient; email: string | 
           </button>
         </div>
       </header>
-      <main>
-        {needsProfile && <Profile recipient={null} onSaved={setSaved} />}
-        {!recipient && error && !needsProfile && (
-          <ErrorNote retry={() => void reload()}>{error.message}</ErrorNote>
+      {!people && (
+        <main>
+          {error ? (
+            <ErrorNote retry={() => void reload()}>{error.message}</ErrorNote>
+          ) : (
+            <Loading />
+          )}
+        </main>
+      )}
+      {people && (
+        <Routes>
+          <Route
+            path="/people/new"
+            element={
+              <main>
+                <Profile recipient={null} isFirst={people.length === 0} onSaved={added} />
+              </main>
+            }
+          />
+          {people.length > 0 && (
+            <>
+              <Route
+                path="/people"
+                element={
+                  <main>
+                    <People />
+                  </main>
+                }
+              />
+              <Route
+                path="/people/:personId/*"
+                element={<PersonPages people={people} onChanged={reload} />}
+              />
+            </>
+          )}
+          <Route path="*" element={<Navigate to={homeFor(people)} replace />} />
+        </Routes>
+      )}
+    </>
+  );
+}
+
+function homeFor(people: Recipient[]) {
+  if (people.length === 0) return "/people/new";
+  return people.length === 1 ? `/people/${people[0]!.id}/today` : "/people";
+}
+
+function PersonPages({
+  people,
+  onChanged,
+}: {
+  people: Recipient[];
+  onChanged: () => Promise<void>;
+}) {
+  const { personId } = useParams();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const person = people.find(({ id }) => id === personId);
+  if (!person) return <Navigate to="/people" replace />;
+
+  const base = `/people/${person.id}`;
+  const page = pathname.split("/")[3] ?? "today";
+
+  return (
+    <>
+      <div className="personbar">
+        {people.length > 1 ? (
+          <select
+            aria-label="Person you are viewing"
+            value={person.id}
+            onChange={(event) => void navigate(`/people/${event.target.value}/${page}`)}
+          >
+            {people.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <strong>{person.name}</strong>
         )}
-        {!recipient && !error && <Loading />}
-        {recipient && (
-          <Routes>
-            <Route path="/today" element={<Today />} />
-            <Route path="/medicines" element={<Medicines recipient={recipient} />} />
-            <Route path="/appointments" element={<Appointments recipient={recipient} />} />
-            <Route
-              path="/profile"
-              element={<Profile recipient={recipient} onSaved={setSaved} />}
-            />
-            <Route path="*" element={<Navigate to="/today" replace />} />
-          </Routes>
-        )}
+        <nav aria-label={`Pages for ${person.name}`}>
+          <NavLink to={`${base}/today`}>Today</NavLink>
+          <NavLink to={`${base}/medicines`}>Medicines</NavLink>
+          <NavLink to={`${base}/appointments`}>Appointments</NavLink>
+          <NavLink to={`${base}/profile`}>Profile</NavLink>
+        </nav>
+      </div>
+      {/* Keyed by person, so nothing typed or loaded for one person carries over to another. */}
+      <main key={person.id}>
+        <Routes>
+          <Route path="today" element={<Today recipient={person} />} />
+          <Route path="medicines" element={<Medicines recipient={person} />} />
+          <Route path="appointments" element={<Appointments recipient={person} />} />
+          <Route
+            path="profile"
+            element={<Profile recipient={person} isFirst={false} onSaved={onChanged} />}
+          />
+          <Route path="*" element={<Navigate to={`${base}/today`} replace />} />
+        </Routes>
       </main>
     </>
   );

@@ -5,7 +5,8 @@ import { ErrorNote, Field, Form, Loading, Status } from "../ui";
 const isPast = (appointment: Appointment) => new Date(appointment.scheduled_at) <= new Date();
 
 export function Appointments({ recipient }: { recipient: Recipient }) {
-  const { data, error, reload } = useResource<Appointment[]>("appointments");
+  const path = `recipients/${recipient.id}/appointments`;
+  const { data, error, reload } = useResource<Appointment[]>(path);
   const zone = recipient.timezone;
 
   // Soonest first, then past appointments with the most recent first.
@@ -15,13 +16,13 @@ export function Appointments({ recipient }: { recipient: Recipient }) {
   ];
 
   async function add(values: Record<string, string>) {
-    await request("appointments", "POST", values);
+    await request(path, "POST", values);
     await reload();
   }
 
   return (
     <>
-      <h1>Appointments</h1>
+      <h1>Appointments for {recipient.name}</h1>
       <p className="note">
         Saath keeps a reminder only. To book, move or cancel an appointment, contact the clinic.
       </p>

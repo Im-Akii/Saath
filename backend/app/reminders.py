@@ -17,20 +17,20 @@ def save_reminders(conn: Connection[DictRow], recipient: DictRow, day: date) -> 
              and start_date <= %s and (end_date is null or end_date >= %s)""",
         (recipient["id"], day, day),
     ).fetchall()
-    for schedule in schedules:
-        # The time moves only if the profile's timezone changed before anything was reported.
-        conn.execute(
-            """insert into public.medicine_reminders as r (schedule_id, reminder_date, scheduled_at)
-               values (%s, %s, %s)
-               on conflict (schedule_id, reminder_date) do update
-                 set scheduled_at = excluded.scheduled_at
-                 where r.outcome = 'unconfirmed' and r.scheduled_at <> excluded.scheduled_at""",
-            (
-                schedule["id"],
-                day,
-                datetime.combine(day, schedule["reminder_time"], zone).astimezone(UTC),
-            ),
-        )
+    # The time moves only if the profile's timezone changed before anything was reported.
+    conn.execute(
+        """insert into public.medicine_reminders as r (schedule_id, reminder_date, scheduled_at)
+           select schedule_id, %s, scheduled_at
+           from unnest(%s::uuid[], %s::timestamptz[]) as due (schedule_id, scheduled_at)
+           on conflict (schedule_id, reminder_date) do update
+             set scheduled_at = excluded.scheduled_at
+             where r.outcome = 'unconfirmed' and r.scheduled_at <> excluded.scheduled_at""",
+        (
+            day,
+            [s["id"] for s in schedules],
+            [datetime.combine(day, s["reminder_time"], zone).astimezone(UTC) for s in schedules],
+        ),
+    )
 
 
 def list_reminders(conn: Connection[DictRow], recipient_id: UUID, day: date) -> list[DictRow]:

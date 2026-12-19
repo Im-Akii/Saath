@@ -13,15 +13,15 @@ NOON_IN_KOLKATA = datetime(2030, 3, 5, 6, 30, tzinfo=UTC)
 def schedule(asha, monkeypatch):
     freeze(monkeypatch, NOON_IN_KOLKATA)
     asha.with_recipient()
-    return asha.send("POST", "/api/medicines", MEDICINE).json()["id"]
+    return asha.send("POST", "medicines", MEDICINE).json()["id"]
 
 
 def todays(caregiver):
-    return caregiver.get("/api/today").json()["medicines"]
+    return caregiver.get("today").json()["medicines"]
 
 
 def record(caregiver, reminder_id, outcome):
-    path = f"/api/reminders/{reminder_id}/outcome"
+    path = f"reminders/{reminder_id}/outcome"
     return caregiver.send("PUT", path, {"outcome": outcome})
 
 
@@ -68,17 +68,17 @@ def test_caregiver_cannot_record_other_outcomes(asha, schedule, outcome):
 
 def test_paused_medicine_shows_only_if_an_outcome_was_recorded(asha, schedule):
     reminder_id = todays(asha)[0]["reminder_id"]
-    asha.send("PATCH", f"/api/medicines/{schedule}", {"is_active": False})
+    asha.send("PATCH", f"medicines/{schedule}", {"is_active": False})
     assert todays(asha) == []
     record(asha, reminder_id, "reported_taken")
     assert [m["outcome"] for m in todays(asha)] == ["reported_taken"]
 
 
 def test_timezone_change_moves_only_unreported_reminders(asha, schedule):
-    other = asha.send("POST", "/api/medicines", {**MEDICINE, "medicine_name": "Reported"}).json()
+    other = asha.send("POST", "medicines", {**MEDICINE, "medicine_name": "Reported"}).json()
     by_name = {m["medicine_name"]: m for m in todays(asha)}
     record(asha, by_name["Reported"]["reminder_id"], "reported_taken")
-    asha.send("PUT", "/api/recipient", {**RECIPIENT, "timezone": "Asia/Dubai"})
+    asha.send("PUT", f"/api/recipients/{asha.person_id}", {**RECIPIENT, "timezone": "Asia/Dubai"})
 
     moved = {m["medicine_name"]: m["scheduled_at"] for m in todays(asha)}
     assert other["reminder_time"] == "08:30:00"

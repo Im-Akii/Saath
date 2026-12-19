@@ -14,9 +14,9 @@ TABLES = ("care_recipients", "medicine_schedules", "appointments", "medicine_rem
 @pytest.fixture
 def ashas_schedule(asha):
     asha.with_recipient()
-    asha.send("POST", "/api/appointments", APPOINTMENT)
-    schedule_id = asha.send("POST", "/api/medicines", MEDICINE).json()["id"]
-    asha.get("/api/today")  # saves today's reminder
+    asha.send("POST", "appointments", APPOINTMENT)
+    schedule_id = asha.send("POST", "medicines", MEDICINE).json()["id"]
+    asha.get("today")  # saves today's reminder
     return schedule_id
 
 
@@ -29,23 +29,42 @@ def as_role(admin_db, role, user_id=None):
 
 def test_api_isolates_caregivers(ravi, asha, ashas_schedule):
     ravi.with_recipient(name="Someone Else")
-    assert ravi.get("/api/recipient").json()["name"] == "Someone Else"
-    assert ravi.get("/api/medicines").json() == []
-    assert ravi.get("/api/appointments").json() == []
-    assert ravi.get("/api/today").json()["medicines"] == []
-    path = f"/api/medicines/{ashas_schedule}"
+    assert [p["name"] for p in ravi.get("/api/recipients").json()] == ["Someone Else"]
+    assert [p["recipient"]["name"] for p in ravi.get("/api/overview").json()] == ["Someone Else"]
+    assert ravi.get("medicines").json() == []
+    assert ravi.get("appointments").json() == []
+    assert ravi.get("today").json()["medicines"] == []
+    path = f"medicines/{ashas_schedule}"
     assert ravi.send("PATCH", path, {"is_active": False}).status_code == 404
-    assert asha.get("/api/medicines").json()[0]["is_active"] is True
+    assert asha.get("medicines").json()[0]["is_active"] is True
 
-    reminder_id = asha.get("/api/today").json()["medicines"][0]["reminder_id"]
-    path = f"/api/reminders/{reminder_id}/outcome"
+    reminder_id = asha.get("today").json()["medicines"][0]["reminder_id"]
+    path = f"reminders/{reminder_id}/outcome"
     assert ravi.send("PUT", path, {"outcome": "reported_taken"}).status_code == 404
-    assert asha.get("/api/today").json()["medicines"][0]["outcome"] == "unconfirmed"
+    assert asha.get("today").json()["medicines"][0]["outcome"] == "unconfirmed"
+
+
+def test_another_caregivers_person_is_not_found(ravi, asha, ashas_schedule):
+    """Knowing somebody else's ID must not open any endpoint."""
+    ravi.person_id = asha.person_id
+    for path in ("medicines", "appointments", "today"):
+        assert ravi.get(path).status_code == 404
+    reminder_id = asha.get("today").json()["medicines"][0]["reminder_id"]
+    for method, path, body in (
+        ("POST", "medicines", MEDICINE),
+        ("POST", "appointments", APPOINTMENT),
+        ("PATCH", f"medicines/{ashas_schedule}", {"is_active": False}),
+        ("PUT", f"/api/recipients/{asha.person_id}", RECIPIENT),
+        ("PUT", f"reminders/{reminder_id}/outcome", {"outcome": "reported_taken"}),
+    ):
+        assert ravi.send(method, path, body).status_code == 404, path
+    assert asha.get("medicines").json()[0]["is_active"] is True
+    assert asha.get("today").json()["medicines"][0]["outcome"] == "unconfirmed"
 
 
 def test_client_supplied_owner_is_rejected(asha, ravi):
     body = {**RECIPIENT, "caregiver_id": str(ravi.id)}
-    assert asha.send("POST", "/api/recipient", body).status_code == 422
+    assert asha.send("POST", "/api/recipients", body).status_code == 422
 
 
 def test_rls_hides_other_caregivers_rows(admin_db, asha, ravi, ashas_schedule):
@@ -58,7 +77,7 @@ def test_rls_hides_other_caregivers_rows(admin_db, asha, ravi, ashas_schedule):
 
 
 def test_rls_blocks_writes_to_other_caregivers(admin_db, asha, ravi, ashas_schedule):
-    recipient_id = asha.get("/api/recipient").json()["id"]
+    recipient_id = asha.person_id
     forbidden = [
         (
             "insert into public.medicine_schedules"

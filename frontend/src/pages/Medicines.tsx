@@ -14,13 +14,14 @@ function MedicineStatus({ medicine, today }: { medicine: Medicine; today: string
 }
 
 export function Medicines({ recipient }: { recipient: Recipient }) {
-  const { data, error, reload } = useResource<Medicine[]>("medicines");
+  const path = `recipients/${recipient.id}/medicines`;
+  const { data, error, reload } = useResource<Medicine[]>(path);
   const [changing, setChanging] = useState<string>();
   const [changeError, setChangeError] = useState<string>();
   const today = isoDateIn(recipient.timezone);
 
   async function add(values: Record<string, string>) {
-    await request("medicines", "POST", { ...values, end_date: values.end_date || null });
+    await request(path, "POST", { ...values, end_date: values.end_date || null });
     await reload();
   }
 
@@ -28,7 +29,7 @@ export function Medicines({ recipient }: { recipient: Recipient }) {
     setChanging(medicine.id);
     setChangeError(undefined);
     try {
-      await request(`medicines/${medicine.id}`, "PATCH", { is_active: !medicine.is_active });
+      await request(`${path}/${medicine.id}`, "PATCH", { is_active: !medicine.is_active });
       await reload();
     } catch (reason) {
       setChangeError(reason instanceof ApiError ? reason.message : "That change was not saved.");
@@ -39,7 +40,7 @@ export function Medicines({ recipient }: { recipient: Recipient }) {
 
   return (
     <>
-      <h1>Medicines</h1>
+      <h1>Medicines for {recipient.name}</h1>
       <div className="columns">
         <section aria-label="Medicine schedules">
           {error && <ErrorNote retry={() => void reload()}>{error.message}</ErrorNote>}

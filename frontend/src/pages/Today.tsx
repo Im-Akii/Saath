@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ApiError,
   request,
   useResource,
   type Outcome,
+  type Recipient,
   type Today as TodayData,
   type TodayMedicine,
 } from "../api";
@@ -28,11 +29,11 @@ const CHOICES: [Outcome, string][] = [
 
 function MedicineRow({
   medicine,
-  zone,
+  recipient,
   onChanged,
 }: {
   medicine: TodayMedicine;
-  zone: string;
+  recipient: Recipient;
   onChanged: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -45,7 +46,11 @@ function MedicineRow({
     setBusy(true);
     setError(undefined);
     try {
-      await request(`reminders/${medicine.reminder_id}/outcome`, "PUT", { outcome });
+      await request(
+        `recipients/${recipient.id}/reminders/${medicine.reminder_id}/outcome`,
+        "PUT",
+        { outcome },
+      );
       await onChanged();
     } catch (reason) {
       setError(reason instanceof ApiError ? reason.message : "That was not saved. Try again.");
@@ -56,7 +61,7 @@ function MedicineRow({
 
   return (
     <li className="row">
-      <span className="row-time">{timeIn(medicine.scheduled_at, zone)}</span>
+      <span className="row-time">{timeIn(medicine.scheduled_at, recipient.timezone)}</span>
       <div className="row-main">
         <h3>{medicine.medicine_name}</h3>
         <p>{medicine.instructions}</p>
@@ -95,14 +100,12 @@ function MedicineRow({
   );
 }
 
-export function Today() {
-  const { data, error, reload } = useResource<TodayData>("today");
-
-  // Keeps "Upcoming" labels honest while the page stays open.
-  useEffect(() => {
-    const timer = setInterval(() => void reload(), 60_000);
-    return () => clearInterval(timer);
-  }, [reload]);
+export function Today({ recipient }: { recipient: Recipient }) {
+  // Refreshing keeps the "Upcoming" labels honest while the page stays open.
+  const { data, error, reload } = useResource<TodayData>(
+    `recipients/${recipient.id}/today`,
+    60_000,
+  );
 
   if (!data) {
     return error ? (
@@ -111,7 +114,7 @@ export function Today() {
       <Loading />
     );
   }
-  const { recipient, medicines, appointments } = data;
+  const { medicines, appointments } = data;
   const zone = recipient.timezone;
 
   return (
@@ -135,7 +138,7 @@ export function Today() {
         <h2 id="medicines-today">Medicines today</h2>
         {medicines.length === 0 ? (
           <p className="card">
-            No medicines are scheduled today. <Link to="/medicines">Go to medicines</Link>
+            No medicines are scheduled today. <Link to="../medicines">Go to medicines</Link>
           </p>
         ) : (
           <>
@@ -144,7 +147,7 @@ export function Today() {
                 <MedicineRow
                   key={medicine.reminder_id}
                   medicine={medicine}
-                  zone={zone}
+                  recipient={recipient}
                   onChanged={reload}
                 />
               ))}
@@ -161,7 +164,7 @@ export function Today() {
         <h2 id="appointments-soon">Appointments in the next 7 days</h2>
         {appointments.length === 0 ? (
           <p className="card">
-            No appointments in the next 7 days. <Link to="/appointments">Go to appointments</Link>
+            No appointments in the next 7 days. <Link to="../appointments">Go to appointments</Link>
           </p>
         ) : (
           <ul className="card rows">

@@ -143,3 +143,12 @@ class TodayOut(BaseModel):
     today: date
     medicines: list[TodayMedicine]
     appointments: list[AppointmentOut]
+
+
+class OverviewItem(BaseModel):
+    recipient: RecipientOut
+    not_confirmed: int  # time has passed and nobody has reported either way
+    reported_not_taken: int
+    uncertain: int
+    next_medicine: TodayMedicine | None
+    next_appointment: AppointmentOut | None

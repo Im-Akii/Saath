@@ -88,21 +88,29 @@ def new_caregiver(admin_db: psycopg.Connection) -> Iterator[Callable[[], UUID]]:
 
 
 class Caregiver:
-    """An API client signed in as one caregiver."""
+    """An API client signed in as one caregiver.
+
+    Paths without a leading slash belong to the person added last, or chosen with `person_id`.
+    """
 
     def __init__(self, api: TestClient, user_id: UUID) -> None:
         self.api, self.id = api, user_id
+        self.person_id = ""
         self.headers = {"Authorization": f"Bearer {make_token(user_id)}"}
 
+    def url(self, path: str) -> str:
+        return path if path.startswith("/") else f"/api/recipients/{self.person_id}/{path}"
+
     def get(self, path: str) -> Any:
-        return self.api.get(path, headers=self.headers)
+        return self.api.get(self.url(path), headers=self.headers)
 
     def send(self, method: str, path: str, body: dict[str, Any]) -> Any:
-        return self.api.request(method, path, json=body, headers=self.headers)
+        return self.api.request(method, self.url(path), json=body, headers=self.headers)
 
     def with_recipient(self, **overrides: Any) -> "Caregiver":
-        response = self.send("POST", "/api/recipient", {**RECIPIENT, **overrides})
+        response = self.send("POST", "/api/recipients", {**RECIPIENT, **overrides})
         assert response.status_code == 201, response.text
+        self.person_id = response.json()["id"]
         return self
 
 

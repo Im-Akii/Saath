@@ -52,6 +52,15 @@ export type Today = {
   appointments: Appointment[];
 };
 
+export type OverviewItem = {
+  recipient: Recipient;
+  not_confirmed: number;
+  reported_not_taken: number;
+  uncertain: number;
+  next_medicine: TodayMedicine | null;
+  next_appointment: Appointment | null;
+};
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -101,8 +110,11 @@ export async function request<T>(path: string, method = "GET", body?: unknown): 
   return result as T;
 }
 
-/** Loads a resource; `reload` keeps showing the current data until the new data arrives. */
-export function useResource<T>(path: string) {
+/**
+ * Loads a resource, and again every `refreshMs` if given. `reload` keeps showing the current data
+ * until the new data arrives.
+ */
+export function useResource<T>(path: string, refreshMs?: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<ApiError>();
 
@@ -115,6 +127,11 @@ export function useResource<T>(path: string) {
     }
   }, [path]);
 
-  useEffect(() => void reload(), [reload]);
+  useEffect(() => {
+    void reload();
+    if (!refreshMs) return;
+    const timer = setInterval(() => void reload(), refreshMs);
+    return () => clearInterval(timer);
+  }, [reload, refreshMs]);
   return { data, error, reload };
 }

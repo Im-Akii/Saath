@@ -3,9 +3,8 @@
     python -m scripts.seed_demo --email you@example.com   add demo data
     python -m scripts.seed_demo --remove                  remove it again
 
-Adds sample medicines and appointments to your own existing profile, plus two fictional caregivers
-with one older adult each. Those caregivers have no password, so nobody can sign in as them.
-Every row has a fixed ID: running twice adds nothing, and --remove deletes only these rows.
+Adds sample medicines and appointments to your first profile, plus two fictional people to look
+after. Every row has a fixed ID: running twice adds nothing, and --remove deletes only these rows.
 The phone numbers cannot belong to anyone.
 """
 
@@ -146,29 +145,19 @@ def add_schedule(
 
 
 def seed(conn: psycopg.Connection[Any], email: str) -> None:
+    demo_people = [demo_id(person.key, "recipient") for person in PEOPLE]
     own = conn.execute(
-        """select r.id from public.care_recipients r join auth.users u on u.id = r.caregiver_id
-           where lower(u.email) = lower(%s)""",
-        (email,),
+        """select r.id, r.caregiver_id
+           from public.care_recipients r join auth.users u on u.id = r.caregiver_id
+           where lower(u.email) = lower(%s) and r.id <> all(%s)
+           order by r.created_at, r.id limit 1""",
+        (email, demo_people),
     ).fetchone()
     if own is None:
         raise SystemExit("No profile found for that email. Sign in and save a profile first.")
-    add_schedule(conn, "own", own[0], OWN_MEDICINES, OWN_APPOINTMENTS)
-
-    for person in PEOPLE:
-        caregiver_id = demo_id(person.key, "caregiver")
-        # Empty strings, not nulls: Supabase Auth cannot list users whose token columns are null.
-        conn.execute(
-            """insert into auth.users (id, instance_id, aud, role, email, email_confirmed_at,
-                 raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
-                 confirmation_token, recovery_token, email_change_token_new, email_change)
-               values (%s, '00000000-0000-0000-0000-000000000000', 'authenticated',
-                 'authenticated', %s, now(), '{"provider":"email","providers":["email"]}',
-                 '{"demo":true}', now(), now(), '', '', '', '')
-               on conflict (id) do nothing""",
-            (caregiver_id, f"demo-caregiver-{person.key}@example.test"),
-        )
-        recipient_id = demo_id(person.key, "recipient")
+    own_id, caregiver_id = own
+    add_schedule(conn, "own", own_id, OWN_MEDICINES, OWN_APPOINTMENTS)
+    for person, recipient_id in zip(PEOPLE, demo_people, strict=True):
         conn.execute(
             """insert into public.care_recipients (id, caregiver_id, name, phone, language)
                values (%s, %s, %s, %s, %s) on conflict (id) do nothing""",
@@ -186,10 +175,10 @@ def remove(conn: psycopg.Connection[Any]) -> None:
         "delete from public.appointments where id = any(%s)",
         ([demo_id("own", "appointment", a.title) for a in OWN_APPOINTMENTS],),
     )
-    # Their older adults, medicines and appointments are deleted with them.
+    # Their medicines, reminders and appointments are deleted with them.
     conn.execute(
-        "delete from auth.users where id = any(%s)",
-        ([demo_id(person.key, "caregiver") for person in PEOPLE],),
+        "delete from public.care_recipients where id = any(%s)",
+        ([demo_id(person.key, "recipient") for person in PEOPLE],),
     )
 
 

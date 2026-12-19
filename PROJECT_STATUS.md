@@ -5,7 +5,7 @@ Last updated: 2026-12-19
 ## Milestone 1: foundation (complete, running on the hosted Supabase project)
 
 - Caregiver sign-in and sign-out with Supabase Auth.
-- One older-adult profile per caregiver: create and edit.
+- Older-adult profiles: create and edit.
 - Medicine schedules: create, list, pause and resume.
 - Appointments: create and list.
 - Today dashboard: today's medicines, and appointments in the next 7 days.
@@ -20,8 +20,18 @@ temporary Postgres. Still to do: turn off public sign-up in Supabase.
 - One saved reminder per medicine per day, with its outcome, in `medicine_reminders`.
 - The Today page shows each outcome. The caregiver can record taken, not taken or not sure, and undo it.
 
+## Many people per caregiver (complete, on the hosted project)
+
+- One account can look after several older adults. Each has their own medicines, appointments and reminders.
+- The People page shows, for each person, what is not confirmed or reported not taken today, and what is next.
+
 ## Decisions
 
+- **The person is part of every address**, in the website and the API (`/api/recipients/{id}/...`). The
+  backend checks that the person belongs to the signed-in caregiver, and answers 404 if not.
+- **Two people may share one phone number**, as in a shared home. Incoming calls will have to ask who is
+  speaking.
+- **Each person has one caregiver account.** Sharing a person between caregivers is not supported.
 - **Reminders are saved when the Today page loads**, because nothing else runs yet. Days when nobody opens
   it have no records. The calling worker will reuse `save_reminders` and close that gap.
 - **`unconfirmed` is the starting outcome** and stays until somebody reports something.
