@@ -70,7 +70,7 @@ OWN_APPOINTMENTS = [
 PEOPLE = [
     Person(
         "kamala",
-        "Kamala Example",
+        "Kamala",
         "+910000000001",
         "hi",
         [
@@ -81,7 +81,7 @@ PEOPLE = [
     ),
     Person(
         "joseph",
-        "Joseph Example",
+        "Joseph",
         "+910000000002",
         "en",
         [

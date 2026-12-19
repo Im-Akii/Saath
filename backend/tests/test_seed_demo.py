@@ -27,7 +27,7 @@ def test_seed_is_repeatable_and_remove_keeps_real_data(admin_db, asha):
     ]
 
     people = asha.get("/api/recipients").json()
-    assert [p["name"] for p in people[1:]] == ["Kamala Example", "Joseph Example"]
+    assert [p["name"] for p in people[1:]] == ["Kamala", "Joseph"]
 
     seed_demo.seed(admin_db, email)
     assert counts(admin_db) == added
